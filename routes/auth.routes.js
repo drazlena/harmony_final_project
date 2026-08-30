@@ -1,0 +1,111 @@
+const express = require("express");
+const router = express.Router();
+const { container } = require("../config/db");
+
+
+function normalizePhone(value) {
+if (!value) return "";
+
+let s = String(value).trim();
+
+if (s.endsWith(".0")) {
+s = s.slice(0, -2);
+}
+
+s = s.replace(/[^\d+]/g, "");
+
+// המרה מ־972 ל־0
+if (s.startsWith("+972")) {
+s = "0" + s.slice(4);
+} else if (s.startsWith("972")) {
+s = "0" + s.slice(3);
+}
+
+// 💥 זה הכי חשוב
+// מורידים 0 כדי להתאים ל־DB
+if (s.startsWith("0")) {
+s = s.slice(1);
+}
+
+return s;
+}
+
+router.post("/phone-login", async (req, res) => {
+try {
+const phone = req.body.phone || req.body.phoneNumber;
+const eventId = String(req.body.eventId || "").trim();
+
+
+if (!phone || !eventId) {
+  return res.status(400).json({
+    message: "phone and eventId are required",
+  });
+}
+
+const normalizedPhone = normalizePhone(phone);
+
+const phoneWithZero = normalizedPhone.startsWith("0")
+  ? normalizedPhone
+  : "0" + normalizedPhone;
+
+const phoneWithoutZero = normalizedPhone.startsWith("0")
+  ? normalizedPhone.slice(1)
+  : normalizedPhone;
+
+const querySpec = {
+  query:
+    "SELECT TOP 1 * " +
+    "FROM c " +
+    "WHERE c.eventId = @eventId " +
+    "AND (c.phoneNumber = @phoneWithZero OR c.phoneNumber = @phoneWithoutZero)",
+  parameters: [
+    { name: "@eventId", value: eventId },
+    { name: "@phoneWithZero", value: phoneWithZero },
+    { name: "@phoneWithoutZero", value: phoneWithoutZero },
+  ],
+};
+
+const { resources } = await container.items
+  .query(querySpec, { enableCrossPartitionQuery: true })
+  .fetchAll();
+
+const participant = resources[0];
+
+if (!participant) {
+  return res.status(404).json({
+    message: "Participant not found",
+  });
+}
+
+const now = new Date().toISOString();
+
+participant.isOnline = true;
+participant.lastSeenAt = now;
+participant.updatedAt = now;
+
+await container
+  .item(participant.id, participant.eventId)
+  .replace(participant);
+
+return res.json({
+  ok: true,
+  participantId: participant.id,
+  docId: participant.id,
+  eventId: participant.eventId,
+  phoneNumber: normalizePhone(participant.phoneNumber),
+  name: participant.name || "",
+});
+
+
+} catch (error) {
+console.error("Login error:", error.message);
+return res.status(500).json({
+message: "Server error",
+error: error.message,
+});
+}
+});
+
+
+
+module.exports = router;
